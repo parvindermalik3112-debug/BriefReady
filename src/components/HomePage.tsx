@@ -19,7 +19,7 @@ import {
   type BriefSections,
   type ChecklistItem,
 } from "@/lib/draft";
-import { MOCK_ANALYZE_RESULT } from "@/lib/mock";
+import { MOCK_ANALYZE_RESULT, MOCK_REQUEST_TEXT } from "@/lib/mock";
 import {
   AnalyzeResultSchema,
   type AnalyzeResult,
@@ -37,12 +37,8 @@ interface AnalysisState {
   sourceText: string;
   result: AnalyzeResult;
   spans: Record<string, QuoteSpan | null>;
+  isSample?: boolean;
 }
-
-/**
- * Flip to `false` once POST /api/analyze is available.
- */
-export const USE_MOCK_ANALYZE = true;
 
 export const MAX_REQUEST_CHARS = 4000;
 
@@ -77,49 +73,27 @@ const SAMPLE_REQUESTS: readonly SampleRequest[] = [
   },
 ];
 
-const MOCK_DELAY_MS = 500;
-
-function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(resolve, ms);
-    if (!signal) return;
-    if (signal.aborted) {
-      window.clearTimeout(timer);
-      reject(new DOMException("Request aborted", "AbortError"));
-      return;
-    }
-    signal.addEventListener(
-      "abort",
-      () => {
-        window.clearTimeout(timer);
-        reject(new DOMException("Request aborted", "AbortError"));
-      },
-      { once: true }
-    );
-  });
-}
-
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
+}
+
+function buildSavedSampleState(): AnalysisState {
+  const verified = verifyQuotes(MOCK_ANALYZE_RESULT.points, MOCK_REQUEST_TEXT);
+  return {
+    sourceText: MOCK_REQUEST_TEXT,
+    result: {
+      points: verified.points,
+      warnings: MOCK_ANALYZE_RESULT.warnings,
+    },
+    spans: verified.spans,
+    isSample: true,
+  };
 }
 
 async function requestAnalysis(
   sourceText: string,
   signal?: AbortSignal
 ): Promise<AnalysisState> {
-  if (USE_MOCK_ANALYZE) {
-    await delay(MOCK_DELAY_MS, signal);
-    const verified = verifyQuotes(MOCK_ANALYZE_RESULT.points, sourceText);
-    return {
-      sourceText,
-      result: {
-        points: verified.points,
-        warnings: MOCK_ANALYZE_RESULT.warnings,
-      },
-      spans: verified.spans,
-    };
-  }
-
   const response = await fetch("/api/analyze", {
     method: "POST",
     headers: {
@@ -159,6 +133,7 @@ async function requestAnalysis(
         warnings: parsed.warnings,
       },
       spans: parsed.spans,
+      isSample: false,
     };
   }
 
@@ -170,6 +145,7 @@ async function requestAnalysis(
       warnings: parsed.warnings,
     },
     spans: verified.spans,
+    isSample: false,
   };
 }
 
@@ -323,6 +299,18 @@ export function HomePage() {
     textareaRef.current?.focus();
   }
 
+  function handleViewSavedSample() {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsLoading(false);
+    setError(null);
+    const sample = buildSavedSampleState();
+    setRequest(sample.sourceText);
+    setAnalysis(sample);
+    setBriefSections(buildInitialBriefSections(sample.result.points));
+    setChecklist(buildInitialChecklist(sample.result.points));
+  }
+
   function handleClear() {
     if (isLoading) return;
     setRequest("");
@@ -360,16 +348,9 @@ export function HomePage() {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
         <header className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
-                BriefReady
-              </h1>
-              {USE_MOCK_ANALYZE && (
-                <span className="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                  Mock mode
-                </span>
-              )}
-            </div>
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
+              BriefReady
+            </h1>
             {hasDraft && (
               <button
                 type="button"
@@ -507,6 +488,9 @@ export function HomePage() {
                 {trimmedRequest.length > 0
                   ? " Your text has been kept above."
                   : ""}
+                {" If the AI service is unavailable or out of quota, you can select "}
+                <span className="font-medium">View a saved sample result</span>
+                {" below."}
               </p>
               {trimmedRequest.length > 0 && (
                 <button
@@ -539,15 +523,23 @@ export function HomePage() {
             <span>{PRIVACY_NOTICE}</span>
           </p>
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
-            {isLoading && (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            {isLoading ? (
               <p
                 role="status"
                 aria-live="polite"
-                className="text-sm text-zinc-600 sm:mr-auto dark:text-zinc-400"
+                className="text-sm text-zinc-600 dark:text-zinc-400"
               >
                 Analysing your request. Your text is kept above.
               </p>
+            ) : (
+              <button
+                type="button"
+                onClick={handleViewSavedSample}
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-zinc-300 bg-white px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 sm:w-auto dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:outline-zinc-100"
+              >
+                View a saved sample result
+              </button>
             )}
             <button
               type="submit"
@@ -603,7 +595,7 @@ export function HomePage() {
               sourceText={analysis.sourceText}
               result={analysis.result}
               spans={analysis.spans}
-              isMock={USE_MOCK_ANALYZE}
+              isSample={analysis.isSample === true}
             />
             <DraftWorkspace
               points={analysis.result.points}

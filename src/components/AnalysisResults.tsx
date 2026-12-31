@@ -185,14 +185,14 @@ interface AnalysisResultsProps {
   sourceText: string;
   result: AnalyzeResult;
   spans: Record<string, QuoteSpan | null>;
-  isMock: boolean;
+  isSample: boolean;
 }
 
 export function AnalysisResults({
   sourceText,
   result,
   spans,
-  isMock,
+  isSample,
 }: AnalysisResultsProps) {
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const highlightRef = useRef<HTMLElement>(null);
@@ -261,9 +261,9 @@ export function AnalysisResults({
             >
               Side-by-side review
             </h2>
-            {isMock && (
+            {isSample && (
               <span className="inline-flex items-center rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium text-zinc-700 ring-1 ring-inset ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:ring-zinc-700">
-                Sample preview (mock data)
+                Saved sample result
               </span>
             )}
           </div>

@@ -51,6 +51,7 @@ export const AnalysisSnapshotSchema = z.object({
   sourceText: z.string(),
   result: AnalyzeResultSchema,
   spans: z.record(z.string(), QuoteSpanSchema.nullable()),
+  isSample: z.boolean().optional(),
 });
 export type AnalysisSnapshot = z.infer<typeof AnalysisSnapshotSchema>;
 
