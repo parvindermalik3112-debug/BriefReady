@@ -183,6 +183,7 @@ function getValidSpan(
 
 interface AnalysisResultsProps {
   sourceText: string;
+  replyText?: string;
   result: AnalyzeResult;
   spans: Record<string, QuoteSpan | null>;
   isSample: boolean;
@@ -190,6 +191,7 @@ interface AnalysisResultsProps {
 
 export function AnalysisResults({
   sourceText,
+  replyText,
   result,
   spans,
   isSample,
@@ -222,8 +224,21 @@ export function AnalysisResults({
     selectedPointId !== null ? pointsById.get(selectedPointId) ?? null : null;
 
   const activeSpan = selectedPoint
-    ? getValidSpan(spans[selectedPoint.id], sourceText.length)
+    ? (() => {
+        const rawSpan = spans[selectedPoint.id];
+        if (!rawSpan) return null;
+        const targetLength =
+          rawSpan.source === "reply" && replyText !== undefined
+            ? replyText.length
+            : sourceText.length;
+        return getValidSpan(rawSpan, targetLength);
+      })()
     : null;
+
+  const activeSpanSource =
+    activeSpan?.source === "reply" && replyText !== undefined
+      ? "reply"
+      : "request";
 
   useEffect(() => {
     if (activeSpan && highlightRef.current) {
@@ -319,6 +334,12 @@ export function AnalysisResults({
                     <p className="whitespace-pre-wrap break-words">
                       {warning.message}
                     </p>
+                    {warning.quotes && warning.quotes.length > 0 && (
+                      <p className="text-xs italic whitespace-pre-wrap break-words text-amber-900/80 dark:text-amber-200/80">
+                        Quotes:{" "}
+                        {warning.quotes.map((q) => `“${q}”`).join(" vs. ")}
+                      </p>
+                    )}
                     {linkedPoints.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
                         {linkedPoints.map((point) => {
@@ -380,23 +401,62 @@ export function AnalysisResults({
             )}
           </div>
 
-          <div className="max-h-[28rem] overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 lg:max-h-[calc(100dvh-12rem)] dark:border-zinc-800 dark:bg-zinc-950/60">
-            <p className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-zinc-900 dark:text-zinc-100">
-              {activeSpan && selectedPoint ? (
-                <>
-                  {sourceText.slice(0, activeSpan.start)}
-                  <mark
-                    ref={highlightRef}
-                    className={`rounded-sm px-0.5 text-inherit ring-1 ring-inset ${LABEL_META[selectedPoint.label].markClass}`}
-                  >
-                    {sourceText.slice(activeSpan.start, activeSpan.end)}
-                  </mark>
-                  {sourceText.slice(activeSpan.end)}
-                </>
-              ) : (
-                sourceText
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              {replyText !== undefined && (
+                <p className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  Initial request
+                </p>
               )}
-            </p>
+              <div className="max-h-[28rem] overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 lg:max-h-[calc(100dvh-12rem)] dark:border-zinc-800 dark:bg-zinc-950/60">
+                <p className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-zinc-900 dark:text-zinc-100">
+                  {activeSpan &&
+                  selectedPoint &&
+                  activeSpanSource === "request" ? (
+                    <>
+                      {sourceText.slice(0, activeSpan.start)}
+                      <mark
+                        ref={highlightRef}
+                        className={`rounded-sm px-0.5 text-inherit ring-1 ring-inset ${LABEL_META[selectedPoint.label].markClass}`}
+                      >
+                        {sourceText.slice(activeSpan.start, activeSpan.end)}
+                      </mark>
+                      {sourceText.slice(activeSpan.end)}
+                    </>
+                  ) : (
+                    sourceText
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {replyText !== undefined && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  Client reply
+                </p>
+                <div className="max-h-[20rem] overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <p className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-zinc-900 dark:text-zinc-100">
+                    {activeSpan &&
+                    selectedPoint &&
+                    activeSpanSource === "reply" ? (
+                      <>
+                        {replyText.slice(0, activeSpan.start)}
+                        <mark
+                          ref={highlightRef}
+                          className={`rounded-sm px-0.5 text-inherit ring-1 ring-inset ${LABEL_META[selectedPoint.label].markClass}`}
+                        >
+                          {replyText.slice(activeSpan.start, activeSpan.end)}
+                        </mark>
+                        {replyText.slice(activeSpan.end)}
+                      </>
+                    ) : (
+                      replyText
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           <p
@@ -418,7 +478,11 @@ export function AnalysisResults({
                   {LABEL_META[selectedPoint.label].text}
                 </span>
                 <span>
-                  Highlighting verified quote (characters{" "}
+                  Highlighting verified quote in{" "}
+                  {activeSpanSource === "reply"
+                    ? "client reply"
+                    : "original request"}{" "}
+                  (characters{" "}
                   <span className="tabular-nums">{activeSpan.start}</span>–
                   <span className="tabular-nums">{activeSpan.end}</span>).
                 </span>
@@ -472,10 +536,12 @@ export function AnalysisResults({
                   <ul className="space-y-2.5">
                     {points.map((point) => {
                       const isSelected = selectedPointId === point.id;
-                      const span = getValidSpan(
-                        spans[point.id],
-                        sourceText.length
-                      );
+                      const rawSpan = spans[point.id];
+                      const targetLength =
+                        rawSpan?.source === "reply" && replyText !== undefined
+                          ? replyText.length
+                          : sourceText.length;
+                      const span = getValidSpan(rawSpan, targetLength);
                       const hasVerifiedQuote = span !== null;
                       const priorityMeta = PRIORITY_META[point.priority];
 
@@ -508,6 +574,13 @@ export function AnalysisResults({
                                 <span className="inline-flex items-center rounded-md bg-white px-2 py-0.5 text-xs font-medium text-zinc-700 ring-1 ring-inset ring-zinc-200 dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-700">
                                   {CATEGORY_LABEL[point.category]}
                                 </span>
+                                {replyText !== undefined && point.source && (
+                                  <span className="inline-flex items-center rounded-md bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 ring-1 ring-inset ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:ring-zinc-700">
+                                    {point.source === "reply"
+                                      ? "From reply"
+                                      : "From request"}
+                                  </span>
+                                )}
                                 {isSelected && (
                                   <span className="inline-flex items-center rounded-md bg-zinc-900 px-2 py-0.5 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
                                     Selected

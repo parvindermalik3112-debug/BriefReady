@@ -10,6 +10,7 @@ import {
 import { z } from "zod";
 import {
   QuoteSpanSchema,
+  applyAcceptedUpdate,
   buildInitialBriefSections,
   buildInitialChecklist,
   clearDraft,
@@ -18,23 +19,38 @@ import {
   saveDraft,
   type BriefSections,
   type ChecklistItem,
+  type ConflictChoice,
+  type PendingUpdate,
 } from "@/lib/draft";
 import { MOCK_ANALYZE_RESULT, MOCK_REQUEST_TEXT } from "@/lib/mock";
 import {
   AnalyzeResultSchema,
+  ChangeSchema,
   type AnalyzeResult,
+  type Point,
   type PointCategory,
 } from "@/lib/types";
-import { verifyQuotes, type QuoteSpan } from "@/lib/verifyQuotes";
+import {
+  verifyQuotes,
+  verifyQuotesAgainstSources,
+  type QuoteSpan,
+} from "@/lib/verifyQuotes";
 import { AnalysisResults } from "@/components/AnalysisResults";
+import { ClientReplyUpdate } from "@/components/ClientReplyUpdate";
 import { DraftWorkspace } from "@/components/DraftWorkspace";
 
 const AnalyzeResponseSchema = AnalyzeResultSchema.extend({
   spans: z.record(z.string(), QuoteSpanSchema.nullable()).optional(),
 });
 
+const UpdateResponseSchema = AnalyzeResultSchema.extend({
+  changes: z.array(ChangeSchema),
+  spans: z.record(z.string(), QuoteSpanSchema.nullable()).optional(),
+});
+
 interface AnalysisState {
   sourceText: string;
+  replyText?: string;
   result: AnalyzeResult;
   spans: Record<string, QuoteSpan | null>;
   isSample?: boolean;
@@ -149,6 +165,61 @@ async function requestAnalysis(
   };
 }
 
+async function requestBriefUpdate(
+  params: {
+    request: string;
+    reply: string;
+    previousPoints: Point[];
+  },
+  signal?: AbortSignal
+): Promise<PendingUpdate> {
+  const response = await fetch("/api/update", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(params),
+    signal,
+  });
+
+  if (!response.ok) {
+    let message = `Could not check the client reply (error ${response.status}). Please try again.`;
+    try {
+      const payload: unknown = await response.json();
+      if (
+        payload &&
+        typeof payload === "object" &&
+        "error" in payload &&
+        typeof payload.error === "string" &&
+        payload.error.trim().length > 0
+      ) {
+        message = payload.error.trim();
+      }
+    } catch {
+      // Keep the fallback message when the response body is not JSON.
+    }
+    throw new Error(message);
+  }
+
+  const data: unknown = await response.json();
+  const parsed = UpdateResponseSchema.parse(data);
+
+  const spans =
+    parsed.spans ??
+    verifyQuotesAgainstSources(parsed.points, {
+      request: params.request,
+      reply: params.reply,
+    }).spans;
+
+  return {
+    replyText: params.reply,
+    points: parsed.points,
+    warnings: parsed.warnings,
+    changes: parsed.changes,
+    spans,
+  };
+}
+
 export function HomePage() {
   const [request, setRequest] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -157,7 +228,19 @@ export function HomePage() {
   const [briefSections, setBriefSections] = useState<BriefSections>(
     createEmptyBriefSections
   );
+  const [manualBriefCategories, setManualBriefCategories] = useState<
+    PointCategory[]
+  >([]);
   const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [isUpdatingReply, setIsUpdatingReply] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(
+    null
+  );
+  const [lastAppliedNotice, setLastAppliedNotice] = useState<string | null>(
+    null
+  );
   const [isHydrated, setIsHydrated] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">(
     "idle"
@@ -166,6 +249,7 @@ export function HomePage() {
   const formRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const updateAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -176,7 +260,10 @@ export function HomePage() {
         setRequest(saved.request.slice(0, MAX_REQUEST_CHARS));
         setAnalysis(saved.analysis);
         setBriefSections(saved.briefSections);
+        setManualBriefCategories(saved.manualBriefCategories ?? []);
         setChecklist(saved.checklist);
+        setReplyDraft(saved.replyDraft ?? "");
+        setPendingUpdate(saved.pendingUpdate ?? null);
         setSaveStatus("saved");
       }
       setIsHydrated(true);
@@ -184,6 +271,7 @@ export function HomePage() {
     return () => {
       cancelled = true;
       abortControllerRef.current?.abort();
+      updateAbortRef.current?.abort();
     };
   }, []);
 
@@ -191,7 +279,11 @@ export function HomePage() {
     if (!isHydrated) return;
     let cancelled = false;
     const hasContent =
-      request.length > 0 || analysis !== null || checklist.length > 0;
+      request.length > 0 ||
+      analysis !== null ||
+      checklist.length > 0 ||
+      replyDraft.length > 0 ||
+      pendingUpdate !== null;
     if (!hasContent) {
       clearDraft();
       return;
@@ -202,7 +294,10 @@ export function HomePage() {
       request,
       analysis,
       briefSections,
+      manualBriefCategories,
       checklist,
+      replyDraft,
+      pendingUpdate,
     });
     queueMicrotask(() => {
       if (!cancelled) {
@@ -212,7 +307,16 @@ export function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [isHydrated, request, analysis, briefSections, checklist]);
+  }, [
+    isHydrated,
+    request,
+    analysis,
+    briefSections,
+    manualBriefCategories,
+    checklist,
+    replyDraft,
+    pendingUpdate,
+  ]);
 
   const charCount = request.length;
   const isNearLimit = charCount >= MAX_REQUEST_CHARS - 400;
@@ -244,11 +348,17 @@ export function HomePage() {
     }
 
     abortControllerRef.current?.abort();
+    updateAbortRef.current?.abort();
+    updateAbortRef.current = null;
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     setIsLoading(true);
+    setIsUpdatingReply(false);
     setError(null);
+    setUpdateError(null);
+    setPendingUpdate(null);
+    setLastAppliedNotice(null);
     setAnalysis(null);
 
     try {
@@ -256,6 +366,7 @@ export function HomePage() {
       if (!controller.signal.aborted) {
         setAnalysis(data);
         setBriefSections(buildInitialBriefSections(data.result.points));
+        setManualBriefCategories([]);
         setChecklist(buildInitialChecklist(data.result.points));
       }
     } catch (err: unknown) {
@@ -291,10 +402,18 @@ export function HomePage() {
 
   function handleSelectSample(sampleText: string) {
     if (isLoading) return;
+    updateAbortRef.current?.abort();
+    updateAbortRef.current = null;
     setRequest(sampleText.slice(0, MAX_REQUEST_CHARS));
     setError(null);
+    setUpdateError(null);
+    setIsUpdatingReply(false);
+    setPendingUpdate(null);
+    setLastAppliedNotice(null);
+    setReplyDraft("");
     setAnalysis(null);
     setBriefSections(createEmptyBriefSections());
+    setManualBriefCategories([]);
     setChecklist([]);
     textareaRef.current?.focus();
   }
@@ -302,12 +421,20 @@ export function HomePage() {
   function handleViewSavedSample() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    updateAbortRef.current?.abort();
+    updateAbortRef.current = null;
     setIsLoading(false);
+    setIsUpdatingReply(false);
     setError(null);
+    setUpdateError(null);
+    setPendingUpdate(null);
+    setLastAppliedNotice(null);
+    setReplyDraft("");
     const sample = buildSavedSampleState();
     setRequest(sample.sourceText);
     setAnalysis(sample);
     setBriefSections(buildInitialBriefSections(sample.result.points));
+    setManualBriefCategories([]);
     setChecklist(buildInitialChecklist(sample.result.points));
   }
 
@@ -321,11 +448,19 @@ export function HomePage() {
   function handleStartOver() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    updateAbortRef.current?.abort();
+    updateAbortRef.current = null;
     setIsLoading(false);
+    setIsUpdatingReply(false);
     setRequest("");
     setError(null);
+    setUpdateError(null);
+    setReplyDraft("");
+    setPendingUpdate(null);
+    setLastAppliedNotice(null);
     setAnalysis(null);
     setBriefSections(createEmptyBriefSections());
+    setManualBriefCategories([]);
     setChecklist([]);
     setSaveStatus("idle");
     clearDraft();
@@ -337,10 +472,113 @@ export function HomePage() {
       ...prev,
       [category]: value,
     }));
+    setManualBriefCategories((prev) =>
+      prev.includes(category) ? prev : [...prev, category]
+    );
+  }
+
+  async function handleSubmitReply() {
+    if (!analysis || isUpdatingReply) return;
+
+    if (replyDraft.trim().length === 0) {
+      setUpdateError("Paste the client's reply before checking for updates.");
+      return;
+    }
+
+    if (replyDraft.length > MAX_REQUEST_CHARS) {
+      setUpdateError(
+        `Please shorten the client reply to ${MAX_REQUEST_CHARS} characters or fewer.`
+      );
+      return;
+    }
+
+    updateAbortRef.current?.abort();
+    const controller = new AbortController();
+    updateAbortRef.current = controller;
+
+    setIsUpdatingReply(true);
+    setUpdateError(null);
+    setLastAppliedNotice(null);
+
+    try {
+      const nextPending = await requestBriefUpdate(
+        {
+          request: analysis.sourceText,
+          reply: replyDraft,
+          previousPoints: analysis.result.points,
+        },
+        controller.signal
+      );
+      if (!controller.signal.aborted) {
+        setPendingUpdate(nextPending);
+      }
+    } catch (err: unknown) {
+      if (isAbortError(err)) return;
+      const message =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : "Something went wrong while checking the client reply. Please try again.";
+      setUpdateError(message);
+    } finally {
+      if (updateAbortRef.current === controller) {
+        updateAbortRef.current = null;
+        setIsUpdatingReply(false);
+      }
+    }
+  }
+
+  function handleAcceptPendingUpdate(resolutions: {
+    briefResolutions: Partial<Record<PointCategory, ConflictChoice>>;
+    checklistResolutions: Partial<Record<string, ConflictChoice>>;
+  }) {
+    if (!analysis || !pendingUpdate) return;
+
+    const merged = applyAcceptedUpdate({
+      currentBriefSections: briefSections,
+      manualBriefCategories,
+      currentChecklist: checklist,
+      proposedPoints: pendingUpdate.points,
+      briefResolutions: resolutions.briefResolutions,
+      checklistResolutions: resolutions.checklistResolutions,
+    });
+
+    const changeCount = pendingUpdate.changes.length;
+    setAnalysis({
+      sourceText: analysis.sourceText,
+      replyText: pendingUpdate.replyText,
+      result: {
+        points: pendingUpdate.points,
+        warnings: pendingUpdate.warnings,
+      },
+      spans: pendingUpdate.spans,
+      isSample: false,
+    });
+    setBriefSections(merged.briefSections);
+    setManualBriefCategories(merged.manualBriefCategories);
+    setChecklist(merged.checklist);
+    setPendingUpdate(null);
+    setReplyDraft("");
+    setUpdateError(null);
+    setLastAppliedNotice(
+      changeCount === 0
+        ? "Client reply attached. No point changes were needed."
+        : `Accepted ${changeCount} ${changeCount === 1 ? "change" : "changes"} and updated your brief.`
+    );
+  }
+
+  function handleRejectPendingUpdate() {
+    setPendingUpdate(null);
+    setLastAppliedNotice(
+      "Proposed changes rejected. Your brief and checklist were not modified."
+    );
   }
 
   const hasDraft =
-    request.length > 0 || analysis !== null || checklist.length > 0;
+    request.length > 0 ||
+    analysis !== null ||
+    checklist.length > 0 ||
+    replyDraft.length > 0 ||
+    pendingUpdate !== null;
 
   return (
     <div className="min-h-dvh bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -593,9 +831,28 @@ export function HomePage() {
           <>
             <AnalysisResults
               sourceText={analysis.sourceText}
+              replyText={analysis.replyText}
               result={analysis.result}
               spans={analysis.spans}
               isSample={analysis.isSample === true}
+            />
+            <ClientReplyUpdate
+              replyText={replyDraft}
+              isUpdating={isUpdatingReply}
+              updateError={updateError}
+              pendingUpdate={pendingUpdate}
+              lastAppliedNotice={lastAppliedNotice}
+              briefSections={briefSections}
+              manualBriefCategories={manualBriefCategories}
+              checklist={checklist}
+              onChangeReplyText={(value) => {
+                setReplyDraft(value);
+                if (updateError) setUpdateError(null);
+                if (lastAppliedNotice) setLastAppliedNotice(null);
+              }}
+              onSubmitReply={() => void handleSubmitReply()}
+              onAcceptUpdate={handleAcceptPendingUpdate}
+              onRejectUpdate={handleRejectPendingUpdate}
             />
             <DraftWorkspace
               points={analysis.result.points}

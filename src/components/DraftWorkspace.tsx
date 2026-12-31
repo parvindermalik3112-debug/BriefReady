@@ -155,7 +155,15 @@ export function DraftWorkspace({
 
   function handleEditItemText(id: string, text: string) {
     onChangeChecklist(
-      checklist.map((item) => (item.id === id ? { ...item, text } : item))
+      checklist.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              text,
+              ...(item.isCustom ? {} : { edited: true }),
+            }
+          : item
+      )
     );
   }
 
@@ -175,6 +183,7 @@ export function DraftWorkspace({
         category: newItemCategory,
         text: trimmed,
         checked: false,
+        isCustom: true,
       },
     ]);
     setNewItemText("");

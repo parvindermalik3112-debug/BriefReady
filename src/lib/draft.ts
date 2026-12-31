@@ -1,7 +1,11 @@
 import { z } from "zod";
 import {
   AnalyzeResultSchema,
+  ChangeSchema,
   PointCategorySchema,
+  PointQuoteSourceSchema,
+  PointSchema,
+  WarningSchema,
   type Point,
   type PointCategory,
   type PointPriority,
@@ -26,6 +30,7 @@ export const BRIEF_SECTIONS: readonly {
 export const QuoteSpanSchema = z.object({
   start: z.number().int().nonnegative(),
   end: z.number().int().nonnegative(),
+  source: PointQuoteSourceSchema.optional(),
 });
 
 export const ChecklistItemSchema = z.object({
@@ -33,6 +38,8 @@ export const ChecklistItemSchema = z.object({
   category: PointCategorySchema,
   text: z.string(),
   checked: z.boolean(),
+  edited: z.boolean().optional(),
+  isCustom: z.boolean().optional(),
 });
 export type ChecklistItem = z.infer<typeof ChecklistItemSchema>;
 
@@ -49,20 +56,50 @@ export type BriefSections = z.infer<typeof BriefSectionsSchema>;
 
 export const AnalysisSnapshotSchema = z.object({
   sourceText: z.string(),
+  replyText: z.string().optional(),
   result: AnalyzeResultSchema,
   spans: z.record(z.string(), QuoteSpanSchema.nullable()),
   isSample: z.boolean().optional(),
 });
 export type AnalysisSnapshot = z.infer<typeof AnalysisSnapshotSchema>;
 
+export const PendingUpdateSchema = z.object({
+  replyText: z.string(),
+  points: z.array(PointSchema),
+  warnings: z.array(WarningSchema),
+  changes: z.array(ChangeSchema),
+  spans: z.record(z.string(), QuoteSpanSchema.nullable()),
+});
+export type PendingUpdate = z.infer<typeof PendingUpdateSchema>;
+
 export const DraftDataSchema = z.object({
   version: z.literal(1),
   request: z.string(),
   analysis: AnalysisSnapshotSchema.nullable(),
   briefSections: BriefSectionsSchema,
+  manualBriefCategories: z.array(PointCategorySchema).optional(),
   checklist: z.array(ChecklistItemSchema),
+  replyDraft: z.string().optional(),
+  pendingUpdate: PendingUpdateSchema.nullable().optional(),
 });
 export type DraftData = z.infer<typeof DraftDataSchema>;
+
+export type ConflictChoice = "keep_mine" | "use_proposed";
+
+export interface BriefConflict {
+  category: PointCategory;
+  heading: string;
+  currentValue: string;
+  proposedValue: string;
+}
+
+export interface ChecklistConflict {
+  id: string;
+  category: PointCategory;
+  heading: string;
+  currentItem: ChecklistItem;
+  proposedText: string | null; // null means removed or no longer confirmed
+}
 
 const PRIORITY_RANK: Record<PointPriority, number> = {
   high: 0,
@@ -132,6 +169,190 @@ export function buildInitialChecklist(points: Point[]): ChecklistItem[] {
       text: point.statement.trim(),
       checked: false,
     }));
+}
+
+/**
+ * Identify brief sections that were manually edited by the user and would
+ * change under the proposed update.
+ */
+export function getBriefConflicts(
+  currentBriefSections: BriefSections,
+  manualBriefCategories: PointCategory[],
+  proposedPoints: Point[]
+): BriefConflict[] {
+  const manualSet = new Set<PointCategory>(manualBriefCategories);
+  const proposedSections = buildInitialBriefSections(proposedPoints);
+  const conflicts: BriefConflict[] = [];
+
+  for (const { category, heading } of BRIEF_SECTIONS) {
+    if (!manualSet.has(category)) continue;
+    const currentValue = currentBriefSections[category];
+    const proposedValue = proposedSections[category];
+    if (currentValue.trim() !== proposedValue.trim()) {
+      conflicts.push({
+        category,
+        heading,
+        currentValue,
+        proposedValue,
+      });
+    }
+  }
+
+  return conflicts;
+}
+
+/**
+ * Identify manually edited checklist items whose text differs from or is
+ * removed by the proposed update.
+ */
+export function getChecklistConflicts(
+  currentChecklist: ChecklistItem[],
+  proposedPoints: Point[]
+): ChecklistConflict[] {
+  const proposedChecklist = buildInitialChecklist(proposedPoints);
+  const proposedById = new Map<string, ChecklistItem>();
+  for (const item of proposedChecklist) {
+    proposedById.set(item.id, item);
+  }
+
+  const headingByCategory = new Map<PointCategory, string>();
+  for (const section of BRIEF_SECTIONS) {
+    headingByCategory.set(section.category, section.heading);
+  }
+
+  const conflicts: ChecklistConflict[] = [];
+  for (const item of currentChecklist) {
+    if (!item.edited || item.isCustom) continue;
+    const proposed = proposedById.get(item.id);
+    const proposedText = proposed ? proposed.text : null;
+    if (proposedText === null || item.text.trim() !== proposedText.trim()) {
+      conflicts.push({
+        id: item.id,
+        category: item.category,
+        heading: headingByCategory.get(item.category) ?? item.category,
+        currentItem: item,
+        proposedText,
+      });
+    }
+  }
+
+  return conflicts;
+}
+
+/**
+ * Merge accepted update into the brief and checklist while respecting
+ * per-field choices for manually edited content (defaulting to keep_mine).
+ */
+export function applyAcceptedUpdate(params: {
+  currentBriefSections: BriefSections;
+  manualBriefCategories: PointCategory[];
+  currentChecklist: ChecklistItem[];
+  proposedPoints: Point[];
+  briefResolutions: Partial<Record<PointCategory, ConflictChoice>>;
+  checklistResolutions: Partial<Record<string, ConflictChoice>>;
+}): {
+  briefSections: BriefSections;
+  manualBriefCategories: PointCategory[];
+  checklist: ChecklistItem[];
+} {
+  const {
+    currentBriefSections,
+    manualBriefCategories,
+    currentChecklist,
+    proposedPoints,
+    briefResolutions,
+    checklistResolutions,
+  } = params;
+
+  const manualSet = new Set<PointCategory>(manualBriefCategories);
+  const proposedSections = buildInitialBriefSections(proposedPoints);
+  const nextBriefSections: BriefSections = { ...proposedSections };
+  const nextManualCategories = new Set<PointCategory>();
+
+  for (const { category } of BRIEF_SECTIONS) {
+    if (!manualSet.has(category)) {
+      continue;
+    }
+
+    const currentValue = currentBriefSections[category];
+    const proposedValue = proposedSections[category];
+    const differs = currentValue.trim() !== proposedValue.trim();
+
+    if (!differs) {
+      nextManualCategories.add(category);
+      continue;
+    }
+
+    const choice: ConflictChoice = briefResolutions[category] ?? "keep_mine";
+    if (choice === "keep_mine") {
+      nextBriefSections[category] = currentValue;
+      nextManualCategories.add(category);
+    }
+  }
+
+  const currentById = new Map<string, ChecklistItem>();
+  for (const item of currentChecklist) {
+    currentById.set(item.id, item);
+  }
+
+  const proposedChecklist = buildInitialChecklist(proposedPoints);
+  const proposedIds = new Set<string>(proposedChecklist.map((i) => i.id));
+  const nextChecklist: ChecklistItem[] = [];
+
+  for (const proposedItem of proposedChecklist) {
+    const existing = currentById.get(proposedItem.id);
+    if (!existing) {
+      nextChecklist.push(proposedItem);
+      continue;
+    }
+
+    if (
+      existing.edited &&
+      existing.text.trim() !== proposedItem.text.trim()
+    ) {
+      const choice: ConflictChoice =
+        checklistResolutions[existing.id] ?? "keep_mine";
+      if (choice === "keep_mine") {
+        nextChecklist.push({
+          ...existing,
+          category: proposedItem.category,
+        });
+      } else {
+        nextChecklist.push({
+          ...proposedItem,
+          checked: existing.checked,
+        });
+      }
+      continue;
+    }
+
+    nextChecklist.push({
+      ...proposedItem,
+      checked: existing.checked,
+      ...(existing.edited ? { edited: true } : {}),
+    });
+  }
+
+  for (const existing of currentChecklist) {
+    if (existing.isCustom) {
+      nextChecklist.push(existing);
+      continue;
+    }
+
+    if (existing.edited && !proposedIds.has(existing.id)) {
+      const choice: ConflictChoice =
+        checklistResolutions[existing.id] ?? "keep_mine";
+      if (choice === "keep_mine") {
+        nextChecklist.push(existing);
+      }
+    }
+  }
+
+  return {
+    briefSections: nextBriefSections,
+    manualBriefCategories: Array.from(nextManualCategories),
+    checklist: nextChecklist,
+  };
 }
 
 /**
