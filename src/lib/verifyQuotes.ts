@@ -1,8 +1,9 @@
-import type { Point } from "./types";
+import type { Point, PointQuoteSource } from "./types";
 
 export interface QuoteSpan {
   start: number;
   end: number;
+  source?: PointQuoteSource;
 }
 
 export interface VerifiedPointResult {
@@ -173,6 +174,78 @@ export function verifyQuotes(
     const result = verifyPoint(point, sourceText);
     verifiedPoints.push(result.point);
     spans[result.point.id] = result.span;
+  }
+
+  return {
+    points: verifiedPoints,
+    spans,
+  };
+}
+
+/**
+ * Verify all points against both `request` and `reply` texts, tagging each
+ * verified point with `source: "request" | "reply"` and recording spans.
+ */
+export function verifyQuotesAgainstSources(
+  points: Point[],
+  sources: { request: string; reply: string }
+): VerifyQuotesResult {
+  const verifiedPoints: Point[] = [];
+  const spans: Record<string, QuoteSpan | null> = {};
+
+  for (const point of points) {
+    if (point.label === "missing") {
+      const cleaned: Point = { ...point, quote: null };
+      delete cleaned.source;
+      verifiedPoints.push(cleaned);
+      spans[cleaned.id] = null;
+      continue;
+    }
+
+    const searchOrder: PointQuoteSource[] =
+      point.source === "reply" ? ["reply", "request"] : ["request", "reply"];
+
+    let matchedSpan: QuoteSpan | null = null;
+    if (point.quote !== null) {
+      for (const src of searchOrder) {
+        const span = findQuoteSpan(point.quote, sources[src]);
+        if (span !== null) {
+          matchedSpan = { ...span, source: src };
+          break;
+        }
+      }
+    }
+
+    if (matchedSpan !== null) {
+      const verifiedPoint: Point = {
+        ...point,
+        source: matchedSpan.source,
+      };
+      verifiedPoints.push(verifiedPoint);
+      spans[verifiedPoint.id] = matchedSpan;
+      continue;
+    }
+
+    if (point.label === "confirmed") {
+      const existingQuestion = point.question?.trim();
+      const downgraded: Point = {
+        ...point,
+        label: "unclear",
+        quote: null,
+        question: existingQuestion
+          ? point.question
+          : buildConfirmQuestion(point.statement),
+      };
+      delete downgraded.source;
+      verifiedPoints.push(downgraded);
+      spans[downgraded.id] = null;
+      continue;
+    }
+
+    const cleared: Point = { ...point, quote: null };
+    delete cleared.source;
+    verifiedPoints.push(cleared);
+    spans[cleared.id] = null;
   }
 
   return {

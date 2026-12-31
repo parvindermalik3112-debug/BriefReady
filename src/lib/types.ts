@@ -17,12 +17,16 @@ export type PointLabel = z.infer<typeof PointLabelSchema>;
 export const PointPrioritySchema = z.enum(["high", "medium", "low"]);
 export type PointPriority = z.infer<typeof PointPrioritySchema>;
 
+export const PointQuoteSourceSchema = z.enum(["request", "reply"]);
+export type PointQuoteSource = z.infer<typeof PointQuoteSourceSchema>;
+
 export const PointSchema = z.object({
   id: z.string(),
   category: PointCategorySchema,
   label: PointLabelSchema,
   statement: z.string(),
   quote: z.string().nullable(),
+  source: PointQuoteSourceSchema.optional(),
   question: z.string().nullable(),
   priority: PointPrioritySchema,
 });

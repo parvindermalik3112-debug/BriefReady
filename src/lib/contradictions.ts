@@ -17,17 +17,23 @@ function normalizeText(text: string): string {
  */
 export function verifyModelWarnings(
   warnings: Warning[],
-  sourceText: string
+  sourceText: string | { request: string; reply: string }
 ): Warning[] {
+  const texts =
+    typeof sourceText === "string"
+      ? [sourceText]
+      : [sourceText.request, sourceText.reply];
+
   return warnings.filter((warning) => {
     if (!warning.quotes || warning.quotes.length !== 2) {
       return false;
     }
     const [firstQuote, secondQuote] = warning.quotes;
-    return (
-      findQuoteSpan(firstQuote, sourceText) !== null &&
-      findQuoteSpan(secondQuote, sourceText) !== null
+    const firstValid = texts.some((t) => findQuoteSpan(firstQuote, t) !== null);
+    const secondValid = texts.some(
+      (t) => findQuoteSpan(secondQuote, t) !== null
     );
+    return firstValid && secondValid;
   });
 }
 
