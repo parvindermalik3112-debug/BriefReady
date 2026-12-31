@@ -8,15 +8,26 @@ import {
   type KeyboardEvent,
 } from "react";
 import { z } from "zod";
+import {
+  QuoteSpanSchema,
+  buildInitialBriefSections,
+  buildInitialChecklist,
+  clearDraft,
+  createEmptyBriefSections,
+  loadDraft,
+  saveDraft,
+  type BriefSections,
+  type ChecklistItem,
+} from "@/lib/draft";
 import { MOCK_ANALYZE_RESULT } from "@/lib/mock";
-import { AnalyzeResultSchema, type AnalyzeResult } from "@/lib/types";
+import {
+  AnalyzeResultSchema,
+  type AnalyzeResult,
+  type PointCategory,
+} from "@/lib/types";
 import { verifyQuotes, type QuoteSpan } from "@/lib/verifyQuotes";
 import { AnalysisResults } from "@/components/AnalysisResults";
-
-const QuoteSpanSchema = z.object({
-  start: z.number().int().nonnegative(),
-  end: z.number().int().nonnegative(),
-});
+import { DraftWorkspace } from "@/components/DraftWorkspace";
 
 const AnalyzeResponseSchema = AnalyzeResultSchema.extend({
   spans: z.record(z.string(), QuoteSpanSchema.nullable()).optional(),
@@ -167,16 +178,65 @@ export function HomePage() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisState | null>(null);
+  const [briefSections, setBriefSections] = useState<BriefSections>(
+    createEmptyBriefSections
+  );
+  const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">(
+    "idle"
+  );
 
   const formRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const saved = loadDraft();
+      if (saved) {
+        setRequest(saved.request.slice(0, MAX_REQUEST_CHARS));
+        setAnalysis(saved.analysis);
+        setBriefSections(saved.briefSections);
+        setChecklist(saved.checklist);
+        setSaveStatus("saved");
+      }
+      setIsHydrated(true);
+    });
     return () => {
+      cancelled = true;
       abortControllerRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    let cancelled = false;
+    const hasContent =
+      request.length > 0 || analysis !== null || checklist.length > 0;
+    if (!hasContent) {
+      clearDraft();
+      return;
+    }
+
+    const ok = saveDraft({
+      version: 1,
+      request,
+      analysis,
+      briefSections,
+      checklist,
+    });
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setSaveStatus(ok ? "saved" : "error");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isHydrated, request, analysis, briefSections, checklist]);
 
   const charCount = request.length;
   const isNearLimit = charCount >= MAX_REQUEST_CHARS - 400;
@@ -219,6 +279,8 @@ export function HomePage() {
       const data = await requestAnalysis(request, controller.signal);
       if (!controller.signal.aborted) {
         setAnalysis(data);
+        setBriefSections(buildInitialBriefSections(data.result.points));
+        setChecklist(buildInitialChecklist(data.result.points));
       }
     } catch (err: unknown) {
       if (isAbortError(err)) return;
@@ -256,6 +318,8 @@ export function HomePage() {
     setRequest(sampleText.slice(0, MAX_REQUEST_CHARS));
     setError(null);
     setAnalysis(null);
+    setBriefSections(createEmptyBriefSections());
+    setChecklist([]);
     textareaRef.current?.focus();
   }
 
@@ -263,9 +327,32 @@ export function HomePage() {
     if (isLoading) return;
     setRequest("");
     setError(null);
-    setAnalysis(null);
     textareaRef.current?.focus();
   }
+
+  function handleStartOver() {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsLoading(false);
+    setRequest("");
+    setError(null);
+    setAnalysis(null);
+    setBriefSections(createEmptyBriefSections());
+    setChecklist([]);
+    setSaveStatus("idle");
+    clearDraft();
+    textareaRef.current?.focus();
+  }
+
+  function handleChangeBriefSection(category: PointCategory, value: string) {
+    setBriefSections((prev) => ({
+      ...prev,
+      [category]: value,
+    }));
+  }
+
+  const hasDraft =
+    request.length > 0 || analysis !== null || checklist.length > 0;
 
   return (
     <div className="min-h-dvh bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -273,13 +360,24 @@ export function HomePage() {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
         <header className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
-              BriefReady
-            </h1>
-            {USE_MOCK_ANALYZE && (
-              <span className="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                Mock mode
-              </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
+                BriefReady
+              </h1>
+              {USE_MOCK_ANALYZE && (
+                <span className="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                  Mock mode
+                </span>
+              )}
+            </div>
+            {hasDraft && (
+              <button
+                type="button"
+                onClick={handleStartOver}
+                className="inline-flex min-h-9 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:outline-zinc-100"
+              >
+                Start over
+              </button>
             )}
           </div>
           <p className="max-w-2xl text-sm leading-relaxed text-zinc-600 sm:text-base dark:text-zinc-400">
@@ -500,12 +598,22 @@ export function HomePage() {
         )}
 
         {!isLoading && analysis && (
-          <AnalysisResults
-            sourceText={analysis.sourceText}
-            result={analysis.result}
-            spans={analysis.spans}
-            isMock={USE_MOCK_ANALYZE}
-          />
+          <>
+            <AnalysisResults
+              sourceText={analysis.sourceText}
+              result={analysis.result}
+              spans={analysis.spans}
+              isMock={USE_MOCK_ANALYZE}
+            />
+            <DraftWorkspace
+              points={analysis.result.points}
+              briefSections={briefSections}
+              checklist={checklist}
+              saveStatus={saveStatus}
+              onChangeBriefSection={handleChangeBriefSection}
+              onChangeChecklist={setChecklist}
+            />
+          </>
         )}
       </main>
     </div>

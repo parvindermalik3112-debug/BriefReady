@@ -12,7 +12,7 @@ import type { QuoteSpan } from "@/lib/verifyQuotes";
 
 const LABEL_ORDER: readonly PointLabel[] = ["confirmed", "unclear", "missing"];
 
-const LABEL_META: Record<
+export const LABEL_META: Record<
   PointLabel,
   {
     text: string;
@@ -58,7 +58,7 @@ const LABEL_META: Record<
   },
 };
 
-const CATEGORY_LABEL: Record<PointCategory, string> = {
+export const CATEGORY_LABEL: Record<PointCategory, string> = {
   deliverable: "Deliverable",
   feature: "Feature",
   constraint: "Constraint",
@@ -84,7 +84,7 @@ const PRIORITY_META: Record<PointPriority, { text: string; className: string }> 
     },
   };
 
-function LabelIcon({
+export function LabelIcon({
   label,
   className = "h-3.5 w-3.5 shrink-0",
 }: {
