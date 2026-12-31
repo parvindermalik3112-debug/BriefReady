@@ -1,6 +1,10 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  detectContradictions,
+  verifyModelWarnings,
+} from "@/lib/contradictions";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { applyRules } from "@/lib/rules";
 import { AnalyzeResultSchema, type AnalyzeResult } from "@/lib/types";
@@ -18,6 +22,7 @@ const SYSTEM_INSTRUCTION = [
   "Extract only what the text explicitly states.",
   "For every confirmed or unclear point, copy `quote` verbatim as an exact continuous substring from the source text. Never paraphrase or join fragments with '...'.",
   "Mark undecided or unmentioned items as `missing` (with `quote: null`) and include a clear `question` for the client.",
+  "If the text contains clashing or contradictory statements, report a warning in `warnings` with `quotes` containing the two exact continuous quotes from the source text, and keep both underlying points without resolving the clash silently.",
   "Return valid JSON matching the requested schema.",
 ].join(" ");
 
@@ -160,10 +165,15 @@ export async function POST(req: NextRequest) {
 
     const ruled = applyRules(modelResult, sourceText);
     const verified = verifyQuotes(ruled.points, sourceText);
+    const verifiedModelWarnings = verifyModelWarnings(
+      ruled.warnings,
+      sourceText
+    );
+    const codeWarnings = detectContradictions(verified.points, sourceText);
 
     return NextResponse.json({
       points: verified.points,
-      warnings: ruled.warnings,
+      warnings: [...verifiedModelWarnings, ...codeWarnings],
       spans: verified.spans,
     });
   } catch (err) {

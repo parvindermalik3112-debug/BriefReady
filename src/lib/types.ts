@@ -32,6 +32,7 @@ export const WarningSchema = z.object({
   id: z.string(),
   message: z.string(),
   pointIds: z.array(z.string()),
+  quotes: z.array(z.string()).optional(),
 });
 export type Warning = z.infer<typeof WarningSchema>;
 
