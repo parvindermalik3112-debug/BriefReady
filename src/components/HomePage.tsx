@@ -7,9 +7,26 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { z } from "zod";
 import { MOCK_ANALYZE_RESULT } from "@/lib/mock";
 import { AnalyzeResultSchema, type AnalyzeResult } from "@/lib/types";
+import { verifyQuotes, type QuoteSpan } from "@/lib/verifyQuotes";
 import { AnalysisResults } from "@/components/AnalysisResults";
+
+const QuoteSpanSchema = z.object({
+  start: z.number().int().nonnegative(),
+  end: z.number().int().nonnegative(),
+});
+
+const AnalyzeResponseSchema = AnalyzeResultSchema.extend({
+  spans: z.record(z.string(), QuoteSpanSchema.nullable()).optional(),
+});
+
+interface AnalysisState {
+  sourceText: string;
+  result: AnalyzeResult;
+  spans: Record<string, QuoteSpan | null>;
+}
 
 /**
  * Flip to `false` once POST /api/analyze is available.
@@ -76,12 +93,20 @@ function isAbortError(error: unknown): boolean {
 }
 
 async function requestAnalysis(
-  request: string,
+  sourceText: string,
   signal?: AbortSignal
-): Promise<AnalyzeResult> {
+): Promise<AnalysisState> {
   if (USE_MOCK_ANALYZE) {
     await delay(MOCK_DELAY_MS, signal);
-    return MOCK_ANALYZE_RESULT;
+    const verified = verifyQuotes(MOCK_ANALYZE_RESULT.points, sourceText);
+    return {
+      sourceText,
+      result: {
+        points: verified.points,
+        warnings: MOCK_ANALYZE_RESULT.warnings,
+      },
+      spans: verified.spans,
+    };
   }
 
   const response = await fetch("/api/analyze", {
@@ -89,7 +114,7 @@ async function requestAnalysis(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ request }),
+    body: JSON.stringify({ request: sourceText }),
     signal,
   });
 
@@ -113,14 +138,35 @@ async function requestAnalysis(
   }
 
   const data: unknown = await response.json();
-  return AnalyzeResultSchema.parse(data);
+  const parsed = AnalyzeResponseSchema.parse(data);
+
+  if (parsed.spans) {
+    return {
+      sourceText,
+      result: {
+        points: parsed.points,
+        warnings: parsed.warnings,
+      },
+      spans: parsed.spans,
+    };
+  }
+
+  const verified = verifyQuotes(parsed.points, sourceText);
+  return {
+    sourceText,
+    result: {
+      points: verified.points,
+      warnings: parsed.warnings,
+    },
+    spans: verified.spans,
+  };
 }
 
 export function HomePage() {
   const [request, setRequest] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<AnalyzeResult | null>(null);
+  const [analysis, setAnalysis] = useState<AnalysisState | null>(null);
 
   const formRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -167,12 +213,12 @@ export function HomePage() {
 
     setIsLoading(true);
     setError(null);
-    setResult(null);
+    setAnalysis(null);
 
     try {
-      const data = await requestAnalysis(trimmedRequest, controller.signal);
+      const data = await requestAnalysis(request, controller.signal);
       if (!controller.signal.aborted) {
-        setResult(data);
+        setAnalysis(data);
       }
     } catch (err: unknown) {
       if (isAbortError(err)) return;
@@ -209,7 +255,7 @@ export function HomePage() {
     if (isLoading) return;
     setRequest(sampleText.slice(0, MAX_REQUEST_CHARS));
     setError(null);
-    setResult(null);
+    setAnalysis(null);
     textareaRef.current?.focus();
   }
 
@@ -217,13 +263,14 @@ export function HomePage() {
     if (isLoading) return;
     setRequest("");
     setError(null);
-    setResult(null);
+    setAnalysis(null);
     textareaRef.current?.focus();
   }
 
   return (
     <div className="min-h-dvh bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-      <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-8 sm:px-6 sm:py-12">
+      <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6 sm:py-12">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
         <header className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
@@ -436,11 +483,12 @@ export function HomePage() {
             </button>
           </div>
         </form>
+        </div>
 
         {isLoading && (
           <section
             aria-label="Loading analysis"
-            className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-5 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900"
+            className="mx-auto w-full max-w-3xl space-y-3 rounded-2xl border border-zinc-200 bg-white p-5 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900"
           >
             <div className="h-5 w-40 animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
             <div className="h-4 w-3/4 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800/70" />
@@ -451,8 +499,13 @@ export function HomePage() {
           </section>
         )}
 
-        {!isLoading && result && (
-          <AnalysisResults result={result} isMock={USE_MOCK_ANALYZE} />
+        {!isLoading && analysis && (
+          <AnalysisResults
+            sourceText={analysis.sourceText}
+            result={analysis.result}
+            spans={analysis.spans}
+            isMock={USE_MOCK_ANALYZE}
+          />
         )}
       </main>
     </div>
