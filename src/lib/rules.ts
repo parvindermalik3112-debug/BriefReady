@@ -85,7 +85,6 @@ function anyPointMatches(points: Point[], pattern: RegExp): boolean {
   return points.some(
     (p) =>
       pattern.test(p.statement) ||
-      (p.question !== null && pattern.test(p.question)) ||
       (p.quote !== null && pattern.test(p.quote))
   );
 }
@@ -189,7 +188,7 @@ export function applyRules(
 ): AnalyzeResult {
   const existingIds = new Set(result.points.map((p) => p.id));
 
-  const updatedPoints: Point[] = result.points.map((point) => {
+  const updatedModelPoints: Point[] = result.points.map((point) => {
     if (point.label !== "confirmed") {
       return point;
     }
@@ -213,13 +212,15 @@ export function applyRules(
     };
   });
 
+  const ruleAddedPoints: Point[] = [];
+
   for (const rule of VAGUE_TERMS) {
     const match = sourceText.match(rule.pattern);
     if (!match) {
       continue;
     }
 
-    const alreadyFlagged = updatedPoints.some(
+    const alreadyFlagged = updatedModelPoints.some(
       (p) =>
         p.label === "unclear" &&
         ((p.quote !== null && rule.pattern.test(p.quote)) ||
@@ -227,7 +228,7 @@ export function applyRules(
     );
 
     if (!alreadyFlagged) {
-      updatedPoints.push({
+      ruleAddedPoints.push({
         id: nextUniqueId(`rule-vague-${rule.term.replace(/\s+/g, "-")}`, existingIds),
         category: rule.category,
         label: "unclear",
@@ -240,8 +241,8 @@ export function applyRules(
   }
 
   for (const coverageRule of REQUIRED_COVERAGE_RULES) {
-    if (!coverageRule.isCovered(updatedPoints)) {
-      updatedPoints.push({
+    if (!coverageRule.isCovered(updatedModelPoints)) {
+      ruleAddedPoints.push({
         id: nextUniqueId(coverageRule.id, existingIds),
         category: coverageRule.category,
         label: "missing",
@@ -254,7 +255,7 @@ export function applyRules(
   }
 
   return {
-    points: updatedPoints,
+    points: [...updatedModelPoints, ...ruleAddedPoints],
     warnings: result.warnings,
   };
 }
